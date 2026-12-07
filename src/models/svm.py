@@ -12,18 +12,26 @@ Decisions:
 
 from __future__ import annotations
 
+import argparse
+import json
 import time
 from pathlib import Path
 from typing import Any
 
 import joblib
 import pandas as pd
-from sklearn.model_selection import GridSearchCV
+from sklearn.base import clone
+from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.svm import SVC, LinearSVC
 
-from src.data_split import load_config
-from src.evaluation import build_metrics_record, evaluate_cv, save_metrics_json
+from src.data_split import load_config, load_train_data
+from src.evaluation import (
+    build_metrics_record,
+    evaluate_cv,
+    save_metrics_json,
+    validate_metrics_record,
+)
 from src.preprocessing import build_pipeline
 
 # ---------------------------------------------------------------------------
@@ -44,6 +52,7 @@ RBF_SVM_DEFAULTS: dict[str, Any] = {
     "C": 1.0,
     "gamma": "scale",
     "class_weight": "balanced",
+    "cache_size": 1000.0,
     "random_state": 42,
 }
 
@@ -56,7 +65,7 @@ LINEAR_PARAM_GRID: dict[str, list[Any]] = {
 RBF_PARAM_GRID: dict[str, list[Any]] = {
     "model__C": [0.1, 1, 10],
     "model__gamma": ["scale", "auto", 0.01],
-    "model__class_weight": ["balanced"],
+    "model__class_weight": ["balanced", None],
 }
 
 
@@ -89,12 +98,35 @@ def build_linear_svm_pipeline(
     return build_pipeline(estimator, X, model_type="linear_svm")
 
 
+def make_stratified_subsample(
+    X: pd.DataFrame,
+    y: pd.Series,
+    *,
+    n_samples: int = 30000,
+    random_state: int = 42,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """Return a stratified subsample of (X, y) for fast kernel hyperparameter tuning."""
+    if n_samples <= 0:
+        raise ValueError(f"n_samples must be positive, got {n_samples}.")
+    if n_samples >= len(X):
+        return X.copy(), y.copy()
+    X_sub, _, y_sub, _ = train_test_split(
+        X,
+        y,
+        train_size=n_samples,
+        stratify=y,
+        random_state=random_state,
+    )
+    return X_sub, y_sub
+
+
 def build_rbf_svm_pipeline(
     X: pd.DataFrame,
     *,
     C: float = RBF_SVM_DEFAULTS["C"],
     gamma: Any = RBF_SVM_DEFAULTS["gamma"],
     class_weight: Any = RBF_SVM_DEFAULTS["class_weight"],
+    cache_size: float = RBF_SVM_DEFAULTS["cache_size"],
     random_state: int = RBF_SVM_DEFAULTS["random_state"],
 ) -> Pipeline:
     """Return an unfitted sklearn Pipeline: StandardScaler → SVC(kernel='rbf').
@@ -107,6 +139,7 @@ def build_rbf_svm_pipeline(
         C=C,
         gamma=gamma,
         class_weight=class_weight,
+        cache_size=cache_size,
         random_state=random_state,
         probability=False,
     )
@@ -207,31 +240,24 @@ def run_svm_experiment(
     X_train: pd.DataFrame,
     y_train: pd.Series,
     *,
+    tuning_X: pd.DataFrame | None = None,
+    tuning_y: pd.Series | None = None,
     config: dict[str, Any] | None = None,
     artifacts_dir: Path | None = None,
     metrics_dir: Path | None = None,
     n_jobs: int = -1,
     verbose: int = 1,
 ) -> dict[str, Any]:
-    """End-to-end experiment: baseline CV → GridSearch → save pipeline + metrics JSON.
+    """End-to-end experiment: baseline CV → GridSearch → full-train CV & save artifacts.
 
-    Args:
-        model_name: Identifier used for artifact names (e.g. 'linear_svm', 'rbf_svm').
-        pipeline: Unfitted pipeline built by build_linear_svm_pipeline / build_rbf_svm_pipeline.
-        param_grid: GridSearchCV parameter grid.
-        X_train: Training features (from load_train_data()).
-        y_train: Training labels.
-        config: Optional pre-loaded config dict.
-        artifacts_dir: Override for artifacts output directory.
-        metrics_dir: Override for metrics output directory.
-        n_jobs: Parallelism for CV and GridSearchCV.
-        verbose: GridSearchCV verbosity.
-
-    Returns:
-        A dict with keys: 'baseline_cv', 'gs', 'metrics_record', 'artifact_path', 'metrics_path'.
+    When tuning_X/tuning_y are provided (e.g., stratified subsample for RBF SVM),
+    GridSearchCV runs on that subset while baseline CV, final 5-fold CV, and final
+    pipeline refit still run on full X_train/y_train.
     """
     if config is None:
         config = load_config()
+    if (tuning_X is None) != (tuning_y is None):
+        raise ValueError("tuning_X and tuning_y must either both be provided or both be None.")
 
     # Resolve output paths from config
     _root = Path(__file__).resolve().parents[2]
@@ -252,10 +278,12 @@ def run_svm_experiment(
     print(f"  Baseline AP (mean): {baseline_ap:.4f}")
 
     # --- Step 2: GridSearchCV tuning ---
-    print(f"\n[{model_name}] Step 2/3 — GridSearchCV hyperparameter tuning")
+    grid_X = X_train if tuning_X is None else tuning_X
+    grid_y = y_train if tuning_y is None else tuning_y
+    print(f"\n[{model_name}] Step 2/3 — GridSearchCV hyperparameter tuning (n={len(grid_X):,})")
     print(f"  Grid: {param_grid}")
     gs = run_grid_search(
-        pipeline, X_train, y_train, param_grid,
+        pipeline, grid_X, grid_y, param_grid,
         config=config, n_jobs=n_jobs, verbose=verbose,
     )
     best_ap = gs.best_score_
@@ -265,26 +293,37 @@ def run_svm_experiment(
     print(f"  Best params: {best_params}")
     print(f"  Search time: {search_time:.1f}s")
 
+    # Refit best estimator on full X_train if tuning ran on a subsample
+    if tuning_X is not None:
+        best_pipeline = clone(gs.best_estimator_)
+        best_pipeline.fit(X_train, y_train)
+    else:
+        best_pipeline = gs.best_estimator_
+
     # --- Step 3: Evaluate best pipeline with full 6-metric CV ---
     print(f"\n[{model_name}] Step 3/3 — Evaluate best pipeline (full metrics CV)")
     best_pipeline_cv = run_baseline_cv(
-        gs.best_estimator_, X_train, y_train, config=config, n_jobs=n_jobs
+        best_pipeline, X_train, y_train, config=config, n_jobs=n_jobs
     )
     val_cv = best_pipeline_cv["validation_cv"]
     training_time = best_pipeline_cv["training_time_seconds"]
 
     # Save fitted best pipeline
-    save_pipeline(gs.best_estimator_, artifact_path)
+    save_pipeline(best_pipeline, artifact_path)
     print(f"  Pipeline saved → {artifact_path}")
 
     # Build and save metrics record
-    # Determine score method from best estimator's inner model
-    inner_model = gs.best_estimator_.named_steps["model"]
+    inner_model = best_pipeline.named_steps["model"]
     score_method = (
         "predict_proba" if hasattr(inner_model, "predict_proba")
         and callable(inner_model.predict_proba)
         else "decision_function"
     )
+
+    try:
+        rel_pipeline_path = artifact_path.resolve().relative_to(_root.resolve()).as_posix()
+    except ValueError:
+        rel_pipeline_path = artifact_path.as_posix()
 
     metrics_record = build_metrics_record(
         model_name=model_name,
@@ -292,7 +331,7 @@ def run_svm_experiment(
         best_params=best_params,
         training_time_seconds=training_time,
         baseline_ap_mean=baseline_ap,
-        pipeline_path=str(artifact_path.relative_to(_root)).replace("\\", "/"),
+        pipeline_path=rel_pipeline_path,
         score_method=score_method,
         config=config,
     )
@@ -302,8 +341,80 @@ def run_svm_experiment(
     return {
         "baseline_cv": baseline_cv,
         "gs": gs,
+        "best_pipeline": best_pipeline,
         "metrics_record": metrics_record,
         "artifact_path": artifact_path,
         "metrics_path": metrics_path,
     }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for M04 Linear/RBF SVM experiments and artifact validation."""
+    parser = argparse.ArgumentParser(description="M04 Linear & RBF SVM experiments.")
+    parser.add_argument(
+        "--mode",
+        choices=["linear", "rbf", "full", "validate"],
+        default="full",
+        help="Run linear SVM, RBF SVM, both, or validate saved artifacts/metrics.",
+    )
+    parser.add_argument(
+        "--rbf-tune-samples",
+        type=int,
+        default=30000,
+        help="Stratified subsample size for RBF GridSearchCV (default: 30000).",
+    )
+    parser.add_argument("--n-jobs", type=int, default=-1, help="Parallel jobs for CV/GridSearch.")
+    args = parser.parse_args(argv)
+
+    config = load_config()
+    X_train, y_train = load_train_data(config=config)
+
+    if args.mode in {"linear", "full"}:
+        run_svm_experiment(
+            model_name="linear_svm",
+            pipeline=build_linear_svm_pipeline(X_train),
+            param_grid=LINEAR_PARAM_GRID,
+            X_train=X_train,
+            y_train=y_train,
+            config=config,
+            n_jobs=args.n_jobs,
+        )
+
+    if args.mode in {"rbf", "full"}:
+        X_tune, y_tune = make_stratified_subsample(
+            X_train,
+            y_train,
+            n_samples=args.rbf_tune_samples,
+            random_state=config["split"]["random_state"],
+        )
+        run_svm_experiment(
+            model_name="rbf_svm",
+            pipeline=build_rbf_svm_pipeline(X_train),
+            param_grid=RBF_PARAM_GRID,
+            X_train=X_train,
+            y_train=y_train,
+            tuning_X=X_tune,
+            tuning_y=y_tune,
+            config=config,
+            n_jobs=args.n_jobs,
+        )
+
+    if args.mode == "validate":
+        metrics_dir = ROOT / config["paths"]["metrics"]
+        artifacts_dir = ROOT / config["paths"]["artifacts"]
+        sample = X_train.iloc[:5]
+        for model_name in ("linear_svm", "rbf_svm"):
+            metrics_path = metrics_dir / f"{model_name}.json"
+            artifact_path = artifacts_dir / f"{model_name}.joblib"
+            record = json.loads(metrics_path.read_text(encoding="utf-8"))
+            validate_metrics_record(record, config=config)
+            pipe = load_pipeline(artifact_path)
+            preds = pipe.predict(sample)
+            scores = pipe.decision_function(sample)
+            print(f"[OK] {model_name}: pred={preds.tolist()}, score_shape={scores.shape}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 

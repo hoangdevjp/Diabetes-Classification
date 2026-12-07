@@ -83,6 +83,19 @@ class TestSvmModule(unittest.TestCase):
             loaded = load_pipeline(res["artifact_path"])
             self.assertEqual(loaded.decision_function(self.X_train.iloc[:5]).shape, (5,))
 
+    def test_svm_notebook_structure_and_bugfixes(self) -> None:
+        import nbformat
+
+        nb_path = Path(__file__).resolve().parents[1] / "notebooks" / "04_svm.ipynb"
+        nb = nbformat.read(nb_path, as_version=4)
+        code_src = "\n".join(
+            cell.source for cell in nb.cells if cell.cell_type == "code"
+        )
+        self.assertNotIn('warnings.filterwarnings("ignore", category=UserWarning)', code_src)
+        self.assertIn("make_stratified_subsample", code_src)
+        self.assertIn(".isna()", code_src)
+        self.assertNotIn("sum(len(v) for v in LINEAR_PARAM_GRID.values())", code_src)
+
 
 if __name__ == "__main__":
     unittest.main()

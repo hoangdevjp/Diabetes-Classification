@@ -19,20 +19,23 @@ from pathlib import Path
 from typing import Any
 
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.base import clone
-from sklearn.model_selection import GridSearchCV, train_test_split
+from sklearn.model_selection import GridSearchCV, cross_validate, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.svm import SVC, LinearSVC
 
 from src.data_split import load_config, load_train_data
 from src.evaluation import (
+    SCORING_METRICS,
     build_metrics_record,
     evaluate_cv,
+    get_continuous_scores,
     save_metrics_json,
     validate_metrics_record,
 )
-from src.preprocessing import build_pipeline
+from src.preprocessing import build_pipeline, get_cv_splitter
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -52,7 +55,7 @@ RBF_SVM_DEFAULTS: dict[str, Any] = {
     "C": 1.0,
     "gamma": "scale",
     "class_weight": "balanced",
-    "cache_size": 1000.0,
+    "cache_size": 200.0,
     "random_state": 42,
 }
 
@@ -167,6 +170,83 @@ def run_baseline_cv(
     if config is None:
         config = load_config()
     return evaluate_cv(pipeline, X_train, y_train, config=config, n_jobs=n_jobs)
+
+
+def evaluate_cv_with_oof(
+    pipeline: Pipeline,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    *,
+    config: dict[str, Any] | None = None,
+    n_jobs: int = -1,
+) -> dict[str, Any]:
+    """Run 5-fold CV, aggregate mean/std (ddof=0) metrics, and collect OOF scores."""
+    if config is None:
+        config = load_config()
+    cv = get_cv_splitter(config)
+
+    start_time = time.perf_counter()
+    cv_out = cross_validate(
+        pipeline,
+        X_train,
+        y_train,
+        cv=cv,
+        scoring=SCORING_METRICS,
+        return_train_score=False,
+        return_estimator=True,
+        n_jobs=n_jobs,
+    )
+    elapsed = time.perf_counter() - start_time
+
+    summary: dict[str, float] = {}
+    for metric_name in SCORING_METRICS:
+        scores = np.asarray(cv_out[f"test_{metric_name}"], dtype=float)
+        summary[f"{metric_name}_mean"] = float(np.mean(scores))
+        summary[f"{metric_name}_std"] = float(np.std(scores, ddof=0))
+
+    oof_scores = np.empty(len(X_train), dtype=float)
+    score_method = "decision_function"
+    for (_, val_idx), est in zip(cv.split(X_train, y_train), cv_out["estimator"]):
+        fold_scores, score_method = get_continuous_scores(est, X_train.iloc[val_idx])
+        oof_scores[val_idx] = fold_scores
+
+    return {
+        "validation_cv": summary,
+        "training_time_seconds": float(elapsed),
+        "oof_scores": oof_scores,
+        "score_method": score_method,
+    }
+
+
+def build_comparison_table(
+    baseline_cv: dict[str, float],
+    tuned_cv: dict[str, float],
+    *,
+    metrics_order: tuple[str, ...] = (
+        "accuracy",
+        "precision",
+        "recall",
+        "f1",
+        "roc_auc",
+        "average_precision",
+    ),
+) -> pd.DataFrame:
+    """Build a baseline-vs-tuned CV comparison table matching the shared M04 format."""
+    rows = []
+    for metric in metrics_order:
+        base_mean = float(baseline_cv[f"{metric}_mean"])
+        tuned_mean = float(tuned_cv[f"{metric}_mean"])
+        tuned_std = float(tuned_cv[f"{metric}_std"])
+        rows.append(
+            {
+                "Metric": metric,
+                "Baseline Mean": base_mean,
+                "Tuned Mean": tuned_mean,
+                "Tuned Std": tuned_std,
+                "Delta": tuned_mean - base_mean,
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
         "--rbf-tune-samples",
         type=int,
         default=30000,
-        help="Stratified subsample size for RBF GridSearchCV (default: 30000).",
+        help="Stratified subsample size for auxiliary RBF SVM experiment (default: 30000).",
     )
     parser.add_argument("--n-jobs", type=int, default=-1, help="Parallel jobs for CV/GridSearch.")
     args = parser.parse_args(argv)
@@ -381,7 +461,8 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.mode in {"rbf", "full"}:
-        X_tune, y_tune = make_stratified_subsample(
+        rbf_jobs = 5 if args.n_jobs == -1 else args.n_jobs
+        X_rbf, y_rbf = make_stratified_subsample(
             X_train,
             y_train,
             n_samples=args.rbf_tune_samples,
@@ -389,14 +470,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         run_svm_experiment(
             model_name="rbf_svm",
-            pipeline=build_rbf_svm_pipeline(X_train),
+            pipeline=build_rbf_svm_pipeline(X_rbf, cache_size=400.0),
             param_grid=RBF_PARAM_GRID,
-            X_train=X_train,
-            y_train=y_train,
-            tuning_X=X_tune,
-            tuning_y=y_tune,
+            X_train=X_rbf,
+            y_train=y_rbf,
             config=config,
-            n_jobs=args.n_jobs,
+            n_jobs=rbf_jobs,
         )
 
     if args.mode == "validate":

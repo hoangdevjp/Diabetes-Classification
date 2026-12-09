@@ -1,0 +1,42 @@
+{
+  "model_name": "linear_svm",
+  "dataset_version": "uci891_binary_imbalanced",
+  "target_column": "Diabetes_binary",
+  "positive_label": 1,
+  "train_test_split": {
+    "test_size": 0.2,
+    "stratify": true,
+    "random_state": 42
+  },
+  "cv": {
+    "strategy": "StratifiedKFold",
+    "folds": 5,
+    "shuffle": true,
+    "random_state": 42
+  },
+  "selection_metric": "average_precision",
+  "baseline": {
+    "average_precision_mean": 0.4050222584420318
+  },
+  "best_params": {
+    "model__C": 10,
+    "model__class_weight": null
+  },
+  "validation_cv": {
+    "accuracy_mean": 0.8498085309715465,
+    "accuracy_std": 0.0009644650658851621,
+    "precision_mean": 0.5817379048460859,
+    "precision_std": 0.030517020926714107,
+    "recall_mean": 0.06492625699883045,
+    "recall_std": 0.0030038826165060322,
+    "f1_mean": 0.1167797777477249,
+    "f1_std": 0.00508484171440713,
+    "roc_auc_mean": 0.8063800239944794,
+    "roc_auc_std": 0.0011617471127994133,
+    "average_precision_mean": 0.40554792306101356,
+    "average_precision_std": 0.005751154580587766
+  },
+  "training_time_seconds": 5.800108299998101,
+  "pipeline_path": "artifacts/linear_svm.joblib",
+  "score_method": "decision_function"
+}

@@ -1,0 +1,95 @@
+{
+  "model_name": "gaussian_nb",
+  "dataset_version": "uci891_binary_imbalanced",
+  "target_column": "Diabetes_binary",
+  "positive_label": 1,
+  "train_test_split": {
+    "test_size": 0.2,
+    "stratify": true,
+    "random_state": 42
+  },
+  "cv": {
+    "strategy": "StratifiedKFold",
+    "folds": 5,
+    "shuffle": true,
+    "random_state": 42
+  },
+  "selection_metric": "average_precision",
+  "baseline": {
+    "accuracy_mean": 0.7554894673770635,
+    "accuracy_std": 0.002941156152841783,
+    "precision_mean": 0.32785698788896456,
+    "precision_std": 0.004341086848625877,
+    "recall_mean": 0.5699481065420513,
+    "recall_std": 0.005031885920266248,
+    "f1_mean": 0.4162562590607838,
+    "f1_std": 0.0046350757963657795,
+    "roc_auc_mean": 0.7668085138254522,
+    "roc_auc_std": 0.0027053069865098822,
+    "average_precision_mean": 0.34503135884087593,
+    "average_precision_std": 0.005105169047113489
+  },
+  "best_params": {
+    "var_smoothing": 0.00031622776601683794
+  },
+  "validation_cv": {
+    "accuracy_mean": 0.7782970839610343,
+    "accuracy_std": 0.0034055307774031023,
+    "precision_mean": 0.346436831164267,
+    "precision_std": 0.006163745034736727,
+    "recall_mean": 0.506802698307596,
+    "recall_std": 0.004560258340245216,
+    "f1_mean": 0.4115407459325933,
+    "f1_std": 0.005821061807282275,
+    "roc_auc_mean": 0.776965001407181,
+    "roc_auc_std": 0.002640246273644176,
+    "average_precision_mean": 0.35612074631377244,
+    "average_precision_std": 0.0056003274892338735
+  },
+  "fold_scores": {
+    "accuracy": [
+      0.7832552565638958,
+      0.773150670007626,
+      0.7800413988451901,
+      0.7763645277263318,
+      0.7786735666621272
+    ],
+    "precision": [
+      0.3557443664573328,
+      0.3375254521499581,
+      0.3495964783565664,
+      0.34270820705540067,
+      0.346609651802077
+    ],
+    "recall": [
+      0.5145146927871772,
+      0.5017806267806267,
+      0.5090811965811965,
+      0.5033831908831908,
+      0.5052537845057881
+    ],
+    "f1": [
+      0.4206464764123471,
+      0.4035803795202291,
+      0.414528055676381,
+      0.40778939776415435,
+      0.4111594202898551
+    ],
+    "roc_auc": [
+      0.7810286527194612,
+      0.7741738721933659,
+      0.7778150363912019,
+      0.7739574888238474,
+      0.7778499569080293
+    ],
+    "average_precision": [
+      0.36410242407529614,
+      0.3480411085309896,
+      0.35637441715892615,
+      0.35231769684543374,
+      0.35976808495821666
+    ]
+  },
+  "training_time_seconds": 0.6711187999899266,
+  "pipeline_path": "artifacts/gaussian_nb.joblib"
+}

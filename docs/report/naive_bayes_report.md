@@ -32,12 +32,12 @@ vì vậy chỉ là xấp xỉ thô — xác suất đầu ra thường quá t�
 | Yếu tố | Giá trị | Nguồn |
 |---|---|---|
 | Dữ liệu | `data/processed/diabetes_clean.csv` — 229,474 × 22, không missing | M02 |
-| Split | train 183,579 / test 45,895, phân tầng, seed 42 | Contract M03 (`src/data_split.py`) |
+| Split | train 183,579 / test 45,895, phân tầng, seed 42 — một lần duy nhất tại `data/splits/train.csv` | M03 chính thức của Hiển (`src/data_split.py`) |
 | CV | `StratifiedKFold(5, shuffle, seed 42)` **chỉ trên train** | Contract M03 |
-| Pipeline | `SimpleImputer(median)` + `GaussianNB`, preprocessing fit trong từng fold | Chống rò rỉ dữ liệu |
-| Scaling | Không dùng — GaussianNB tự mô hình phân phối từng đặc trưng, không nhạy thang đo | Roadmap 7.2 |
-| Metric chính | Average Precision; đủ bộ 6 metric, ROC-AUC/AP trên `predict_proba` | Project Convention |
-| Test | **Không sử dụng ở bất kỳ bước nào** — niêm phong đến M06 | Project Convention |
+| Pipeline | `Pipeline[("preprocessor", ColumnTransformer), ("model", GaussianNB)]` — median imputation fit trong từng fold | Chống rò rỉ dữ liệu |
+| Scaling | Không dùng — `gaussian_nb` thuộc nhóm scale-off trong `MODEL_SCALING_DEFAULTS` | Contract M03 |
+| Metric chính | Average Precision; đủ bộ 6 metric, ROC-AUC/AP trên `predict_proba`, `std` theo `ddof=0` | Contract M03 (`evaluate_cv`) |
+| Test | **Niêm phong ở tầng hạ tầng** — `load_test_data()` raise nếu thiếu `confirm_final_evaluation=True`; module chỉ đọc `load_train_data()` | M03 chính thức |
 
 ## 3. Kết quả
 
@@ -52,12 +52,14 @@ vì vậy chỉ là xấp xỉ thô — xác suất đầu ra thường quá t�
 | recall(1) | 0.5699 ± 0.0050 | 0.5068 ± 0.0046 | −0.0631 |
 | f1(1) | 0.4163 ± 0.0046 | 0.4115 ± 0.0058 | −0.0047 |
 
-- `best_params`: `{"var_smoothing": 3.162e-04}` — lớn hơn 5 bậc so với mặc định sklearn,
+- `best_params`: `{"model__var_smoothing": 3.162e-04}` — giữ tiền tố `model__` theo quy ước
+  chung của nhóm (khớp tên bước pipeline M03); lớn hơn 5 bậc so với mặc định sklearn,
   cho thấy dữ liệu hưởng lợi rõ từ làm mượt mật độ (nhiều đặc trưng nhị phân có phương sai
   lớp rất nhỏ, mật độ quá nhọn nếu không smoothing).
-- AP out-of-fold trên toàn train khớp với CV mean ⇒ ổn định giữa các fold
-  (`fold_scores` trong metrics.json, std ~0.005).
+- AP out-of-fold trên toàn train khớp với CV mean ⇒ ổn định giữa các fold (std ~0.005).
 - Thời gian fit toàn bộ train: **< 1 giây** — baseline rẻ nhất nhóm, phù hợp tái lập trong CI.
+- `metrics.json` vượt qua `validate_metrics_record` của M03 (kiểm tra schema, khớp config
+  split/CV/metric chính trong `experiment.yaml`) trước khi ghi file.
 
 ### 3.2. Diễn giải
 
@@ -73,16 +75,19 @@ vì vậy chỉ là xấp xỉ thô — xác suất đầu ra thường quá t�
 
 ## 4. Kiểm thử
 
-Bộ kiểm thử `pytest` (16 test, tất cả pass) bao phủ phần M04 và hạ tầng dùng chung:
+Bộ kiểm thử `pytest` (16 test pass, bỏ qua `test_streamlit_predictor.py` — xem lưu ý môi trường bên dưới):
 
-| File | Nội dung kiểm chứng |
-|---|---|
-| `tests/test_naive_bayes.py` | cấu trúc pipeline; lưới var_smoothing logarit bao phủ mặc định; GridSearchCV chọn tham số trong lưới; `predict_proba` hợp lệ (đúng shape, tổng xác suất = 1); pipeline học được tín hiệu trên dữ liệu giả; **roundtrip artifact** — lưu `.joblib` rồi load lại cho predict/predict_proba y hệt và giữ đúng schema cột |
-| `tests/test_data_split.py` | tỉ lệ 80/20; phân tầng giữ tỉ lệ lớp; train/test không chồng lấn; tái lập bằng seed 42 |
-| `tests/test_preprocessing.py` | CV đúng cấu hình (5 fold, shuffle, seed 42); đủ 6 metric; cấu trúc pipeline theo tham số scale; **imputer chỉ fit bên trong pipeline** (chống rò rỉ); output `cross_validate_metrics` đúng schema, giá trị trong [0,1] |
+| File | Chủ sở hữu | Nội dung kiểm chứng |
+|---|---|---|
+| `tests/test_naive_bayes.py` | **Phú (M04)** | cấu trúc pipeline `("preprocessor", "model")` theo contract; **không có StandardScaler** cho gaussian_nb; lưới var_smoothing logarit bao phủ mặc định; GridSearchCV chọn tham số trong lưới với tiền tố `model__`; output schema của `run_tuning`; `predict_proba` hợp lệ; pipeline học được tín hiệu trên dữ liệu giả; **roundtrip artifact** |
+| `tests/test_preprocessing.py` | Hiển (M03) | split/save/load, chặn test, CV, preprocessor, evaluate_cv, validate metrics record |
 
 Test dùng dữ liệu tổng hợp nhỏ, không đụng dữ liệu train/test thật nên không vi phạm
 chính sách niêm phong. Tái chạy: `python -m pytest tests/ -v`.
+
+> **Lưu ý môi trường local:** `tests/test_streamlit_predictor.py` (M07/Đức Anh) lỗi import trên máy
+> local do streamlit 1.58.0 đang cài lệch với pin `streamlit==1.51.0` trong requirements — vấn đề
+> môi trường, không liên quan M04; CI cài đúng pin sẽ không bị.
 
 ## 5. Sản phẩm bàn giao cho M05 (Hưng)
 
@@ -93,6 +98,7 @@ chính sách niêm phong. Tái chạy: `python -m pytest tests/ -v`.
 | Kết quả CV theo schema thống nhất | `results/metrics/gaussian_nb.json` |
 | Đường tuning var_smoothing | `results/figures/gaussian_nb_var_smoothing.png` |
 | Đường cong PR out-of-fold | `results/figures/gaussian_nb_pr_curve.png` |
-| Module tái sử dụng | `src/models/naive_bayes.py` (`train_and_evaluate`, `export_artifacts`) |
+| Module tái sử dụng | `src/models/naive_bayes.py` (`run_baseline`, `run_tuning`, `train_and_export` — cùng mẫu với `random_forest.py`) |
 
-Tái lập toàn bộ: `python -m src.models.naive_bayes` (chỉ đọc train, không mở test).
+Tái lập toàn bộ: `python -m src.models.naive_bayes --mode full`
+(yêu cầu `python -m src.data_split` đã chạy để có `data/splits/train.csv`; module chỉ đọc train).

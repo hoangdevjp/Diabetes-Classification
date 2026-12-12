@@ -16,12 +16,16 @@ import joblib
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.model_selection import StratifiedKFold
+from sklearn.compose import ColumnTransformer
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.preprocessing import StandardScaler
 
 from src.models.naive_bayes import (
+    PARAM_GRID,
     VAR_SMOOTHING_GRID,
     build_baseline_pipeline,
-    build_search,
+    build_tuned_pipeline,
+    run_tuning,
 )
 
 
@@ -38,11 +42,24 @@ def toy_data():
     return X, y
 
 
-def test_baseline_pipeline_structure():
-    pipe = build_baseline_pipeline()
-    assert [name for name, _ in pipe.steps] == ["imputer", "model"]
+def test_baseline_pipeline_structure(toy_data):
+    """Pipeline theo contract M03: ("preprocessor", "model"), model là GaussianNB mặc định."""
+    X, _ = toy_data
+    pipe = build_baseline_pipeline(X)
+    assert [name for name, _ in pipe.steps] == ["preprocessor", "model"]
+    assert isinstance(pipe.named_steps["preprocessor"], ColumnTransformer)
     # GaussianNB là mặc định của sklearn: var_smoothing = 1e-9
     assert pipe.named_steps["model"].var_smoothing == pytest.approx(1e-9)
+
+
+def test_no_scaler_for_gaussian_nb(toy_data):
+    """Contract M03: gaussian_nb thuộc nhóm KHÔNG scale — không được có StandardScaler."""
+    X, _ = toy_data
+    pipe = build_baseline_pipeline(X)
+    preprocessor = pipe.named_steps["preprocessor"]
+    for _name, transformer, _cols in preprocessor.transformers:
+        inner_steps = getattr(transformer, "steps", [])
+        assert not any(isinstance(step, StandardScaler) for _n, step in inner_steps)
 
 
 def test_var_smoothing_grid_is_logspace_covering_default():
@@ -52,11 +69,13 @@ def test_var_smoothing_grid_is_logspace_covering_default():
     assert np.allclose(ratios, ratios[0]), "lưới phải cách đều theo logarit"
     assert grid.min() <= 1e-9 <= grid.max(), "lưới phải bao phủ mặc định sklearn"
     assert grid.min() >= 1e-12 and grid.max() <= 1.0
+    # contract tuning dùng tiền tố model__ khớp tên bước pipeline của M03
+    assert list(PARAM_GRID) == ["model__var_smoothing"]
 
 
 def test_pipeline_fit_predict_proba_valid(toy_data):
     X, y = toy_data
-    pipe = build_baseline_pipeline()
+    pipe = build_baseline_pipeline(X)
     pipe.fit(X, y)
     proba = pipe.predict_proba(X.iloc[:10])
     assert proba.shape == (10, 2)
@@ -65,20 +84,37 @@ def test_pipeline_fit_predict_proba_valid(toy_data):
 
 
 def test_grid_search_selects_var_smoothing(toy_data):
-    """Search phải chạy được trên pipeline chung và trả tham số trong lưới."""
+    """Search trên pipeline chung phải trả tham số trong lưới, giữ tiền tố model__."""
     X, y = toy_data
     cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
-    search = build_search(cv)
+    search = GridSearchCV(
+        estimator=build_baseline_pipeline(X),
+        param_grid=PARAM_GRID,
+        scoring="average_precision",
+        cv=cv,
+        refit=False,
+    )
     search.fit(X, y)
     best = search.best_params_["model__var_smoothing"]
     assert best in set(np.asarray(VAR_SMOOTHING_GRID).tolist())
     assert 0.0 <= search.best_score_ <= 1.0
 
 
+def test_run_tuning_output_schema(toy_data):
+    """run_tuning của module trả đủ best_params / best_score / bảng cv_results."""
+    X, y = toy_data
+    out = run_tuning(X, y, n_jobs=1)
+    assert "model__var_smoothing" in out["best_params"]
+    assert 0.0 <= out["best_score"] <= 1.0
+    df = out["cv_results_df"]
+    assert len(df) == len(VAR_SMOOTHING_GRID)
+    assert "param_model__var_smoothing" in df.columns
+
+
 def test_tuned_pipeline_learns_signal(toy_data):
     """Trên dữ liệu có tín hiệu rõ, pipeline đã fit phải tách hai lớp khá tốt."""
     X, y = toy_data
-    pipe = build_baseline_pipeline()
+    pipe = build_tuned_pipeline(X, {"model__var_smoothing": 1e-4})
     pipe.fit(X, y)
     acc = pipe.score(X, y)
     assert acc > 0.85
@@ -87,7 +123,7 @@ def test_tuned_pipeline_learns_signal(toy_data):
 def test_artifact_roundtrip(toy_data, tmp_path):
     """Lưu fitted pipeline ra joblib rồi load lại: dự đoán phải y hệt."""
     X, y = toy_data
-    pipe = build_baseline_pipeline()
+    pipe = build_baseline_pipeline(X)
     pipe.fit(X, y)
     path = tmp_path / "gaussian_nb.joblib"
     joblib.dump(pipe, path)

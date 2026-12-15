@@ -223,6 +223,30 @@ class TestComparisonAuditAndCSV(unittest.TestCase):
             rf_row = official_df.iloc[0]
             self.assertAlmostEqual(float(rf_row["delta_ap"]), 0.4307 - 0.3629, places=6)
 
+    def test_build_comparison_table_reads_dynamic_rbf_n_train_samples_from_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            metrics_dir = tmp / "metrics"
+            figures_dir = tmp / "figures"
+            metrics_dir.mkdir()
+            _write_metrics_fixture(metrics_dir, self.config, include_aux=True)
+
+            # Simulate a rerun of `python -m src.models.svm --mode rbf --rbf-tune-samples 10000`.
+            rbf_path = metrics_dir / "rbf_svm.json"
+            rec = json.loads(rbf_path.read_text(encoding="utf-8"))
+            rec["n_train_samples"] = 10000
+            rbf_path.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+
+            audit = audit_metrics_directory(metrics_dir, config=self.config)
+            df = build_comparison_table(audit, official_n_samples=183579, config=self.config)
+            aux = df[df["model_name"] == "rbf_svm"].iloc[0]
+            self.assertEqual(int(aux["n_train_samples"]), 10000)
+            self.assertEqual(aux["evaluation_scope"], "auxiliary_subsample_10k")
+            self.assertIn("10,000", str(aux["notes"]))
+
+            saved = generate_comparison_figures(df, figures_dir=figures_dir)
+            self.assertEqual(len(saved), 3)
+
     def test_export_comparison_csv_writes_integer_ranks_and_blank_for_aux(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             metrics_dir = Path(tmpdir)

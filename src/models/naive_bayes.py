@@ -5,8 +5,9 @@ Quy trình theo roadmap mục 8 trên hạ tầng M03 chính thức (contract c�
        StratifiedKFold trên train 80% với đủ 6 metric.
     2. GridSearchCV trên lưới logarit của ``model__var_smoothing``, metric chọn
        là average_precision (AP) — metric chính của cả nhóm.
-    3. Chấm lại cấu hình tốt nhất bằng CV cùng fold để báo cáo mean/std không
-       lệch về phía grid search.
+    3. Chấm lại cấu hình tốt nhất bằng ``evaluate_cv`` trên cùng 5 fold để thu
+       đủ bộ 6 metric (mean/std) theo đúng schema M03 (lưu ý: đánh giá trên
+       cùng 5 fold giúp đồng nhất schema, không thay thế nested CV).
     4. Fit pipeline tốt nhất trên TOÀN BỘ train, xuất
        ``artifacts/gaussian_nb.joblib`` và ``results/metrics/gaussian_nb.json``.
 
@@ -25,20 +26,15 @@ import json
 import time
 from typing import Any
 
-import joblib
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import GridSearchCV
 from sklearn.naive_bayes import GaussianNB
 from sklearn.pipeline import Pipeline
 
-from src.data_split import ROOT, load_config, load_train_data
-from src.evaluation import (
-    build_metrics_record,
-    evaluate_cv,
-    get_continuous_scores,
-    save_metrics_json,
-)
+from src.data_split import load_config, load_train_data
+from src.evaluation import evaluate_cv
+from src.models._common import evaluate_and_export_pipeline
 from src.preprocessing import build_pipeline, get_cv_splitter
 
 MODEL_NAME = "gaussian_nb"
@@ -52,23 +48,31 @@ VAR_SMOOTHING_GRID: list[float] = np.logspace(-12, 0, 25).tolist()
 # Không gian tuning T21 với tiền tố model__ theo contract pipeline của M03.
 PARAM_GRID: dict[str, list[float]] = {"model__var_smoothing": VAR_SMOOTHING_GRID}
 
+# Cấu hình tốt nhất tìm được qua GridSearchCV 5-fold theo AP (T21).
+BEST_PARAMS: dict[str, Any] = {
+    "model__var_smoothing": 0.00031622776601683794,
+}
+
 
 def build_baseline_pipeline(X_train: pd.DataFrame) -> Pipeline:
     """Pipeline baseline: preprocessing chung của M03 + ``GaussianNB()`` mặc định.
 
-    ``model_type="gaussian_nb"`` → StandardScaler tắt theo contract (GaussianNB
-    tự mô hình hóa phân phối từng đặc trưng theo lớp nên không nhạy thang đo).
+    ``model_type="gaussian_nb"`` → StandardScaler tắt theo contract M03.
+    Lưu ý toán học: GaussianNB chỉ bất biến thang đo tuyệt đối khi
+    ``var_smoothing = 0``; khi tuning ``var_smoothing > 0``, hằng số cộng thêm
+    tỉ lệ với ``max_i Var(X_i)`` nên chịu ảnh hưởng bởi thang đo đặc trưng.
     """
     return build_pipeline(GaussianNB(), X_train, model_type=MODEL_NAME)
 
 
 def build_tuned_pipeline(
     X_train: pd.DataFrame,
-    best_params: dict[str, Any],
+    best_params: dict[str, Any] | None = None,
 ) -> Pipeline:
     """Pipeline với tham số đã chọn; ``best_params`` giữ tiền tố ``model__``."""
     pipeline = build_baseline_pipeline(X_train)
-    pipeline.set_params(**best_params)
+    params = best_params if best_params is not None else BEST_PARAMS
+    pipeline.set_params(**params)
     return pipeline
 
 
@@ -151,7 +155,7 @@ def train_and_export(
     X_train: pd.DataFrame,
     y_train: pd.Series,
     *,
-    best_params: dict[str, Any],
+    best_params: dict[str, Any] | None = None,
     baseline_ap_mean: float | None = None,
     config: dict[str, Any] | None = None,
     n_jobs: int = -1,
@@ -159,49 +163,23 @@ def train_and_export(
     """Chấm CV cho cấu hình tốt nhất, fit pipeline cuối trên train và xuất bàn giao."""
     if config is None:
         config = load_config()
-    params = dict(best_params)
+    params = dict(best_params if best_params is not None else BEST_PARAMS)
 
     if baseline_ap_mean is None:
         baseline = run_baseline(X_train, y_train, config=config, n_jobs=n_jobs)
         baseline_ap_mean = float(baseline["validation_cv"]["average_precision_mean"])
 
     tuned_pipeline = build_tuned_pipeline(X_train, params)
-    cv_result = evaluate_cv(tuned_pipeline, X_train, y_train, config=config, n_jobs=n_jobs)
-
-    # Fit pipeline cuối một lần trên 100% train (không bao giờ chạm test niêm phong).
-    fit_start = time.perf_counter()
-    tuned_pipeline.fit(X_train, y_train)
-    final_fit_seconds = time.perf_counter() - fit_start
-
-    _, score_method = get_continuous_scores(tuned_pipeline, X_train.iloc[:5])
-
-    artifact_rel_path = f"{config['paths']['artifacts']}/{MODEL_NAME}.joblib"
-    artifact_path = ROOT / artifact_rel_path
-    artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(tuned_pipeline, artifact_path, compress=3)
-
-    metrics_path = ROOT / config["paths"]["metrics"] / f"{MODEL_NAME}.json"
-    record = build_metrics_record(
-        model_name=MODEL_NAME,
-        validation_cv=cv_result["validation_cv"],
+    return evaluate_and_export_pipeline(
+        MODEL_NAME,
+        tuned_pipeline,
+        X_train,
+        y_train,
         best_params=params,
-        training_time_seconds=cv_result["training_time_seconds"],
         baseline_ap_mean=baseline_ap_mean,
-        pipeline_path=artifact_rel_path,
-        score_method=score_method,
         config=config,
+        cv_n_jobs=n_jobs,
     )
-    save_metrics_json(record, metrics_path, config=config)
-
-    return {
-        "pipeline": tuned_pipeline,
-        "record": record,
-        "validation_cv": cv_result["validation_cv"],
-        "cv_time_seconds": cv_result["training_time_seconds"],
-        "final_fit_seconds": float(final_fit_seconds),
-        "artifact_path": artifact_path,
-        "metrics_path": metrics_path,
-    }
 
 
 def main() -> int:
@@ -210,7 +188,7 @@ def main() -> int:
         "--mode",
         choices=["baseline", "tune", "export", "full"],
         default="full",
-        help="Chạy baseline, tuning, xuất bàn giao hoặc toàn bộ quy trình.",
+        help="Chạy baseline, tuning, xuất bàn giao (dùng BEST_PARAMS) hoặc toàn bộ quy trình.",
     )
     args = parser.parse_args()
 
@@ -230,7 +208,15 @@ def main() -> int:
         print(f"Tuning time (25 diem x 5 fold): {tuning['search_time_seconds']:.2f}s")
         print(f"Best AP (5-fold CV): {tuning['best_score']:.4f}")
         print(f"Best params: {tuning['best_params']}")
-    elif args.mode in {"export", "full"}:
+    elif args.mode == "export":
+        out = train_and_export(X_tr, y_tr, config=cfg)
+        print(f"Best params          : {out['record']['best_params']}")
+        print(f"Tuned AP (CV mean)   : {out['validation_cv']['average_precision_mean']:.4f}")
+        print(f"Final fit time       : {out['final_fit_seconds']:.2f}s")
+        print(f"Saved pipeline       : {out['artifact_path']}")
+        print(f"Saved metrics JSON   : {out['metrics_path']}")
+        print(json.dumps(out["record"], indent=2, ensure_ascii=False))
+    elif args.mode == "full":
         baseline = run_baseline(X_tr, y_tr, config=cfg)
         tuning = run_tuning(X_tr, y_tr, config=cfg)
         out = train_and_export(

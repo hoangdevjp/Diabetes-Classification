@@ -1,10 +1,10 @@
 """M04 / Hung: Linear/RBF SVM experiments, CV tuning and pipeline export.
 
 Decisions:
-  - Linear SVM  : LinearSVC  (decision_function, faster on 183k rows)
-  - RBF SVM     : SVC(kernel='rbf', probability=False)  (decision_function)
+  - Linear SVM  : LinearSVC (LIBLINEAR, default L2 squared_hinge, decision_function, fast on 183k rows)
+  - RBF SVM     : SVC(kernel='rbf') (LibSVM, L1 hinge loss, decision_function; auxiliary 30k subsample)
   - class_weight: 'balanced' as baseline (positive_rate ~15.3%)
-  - GridSearchCV: AP as scoring; 10 points Linear, 9 points RBF
+  - GridSearchCV: AP as scoring; 10 points Linear (5x2), 18 points RBF (3x3x2)
   - Artifacts   : artifacts/linear_svm.joblib, artifacts/rbf_svm.joblib
   - Metrics     : results/metrics/linear_svm.json, results/metrics/rbf_svm.json
   - Pipeline key: ("preprocessor", "model")  — grid prefix: model__<param>
@@ -26,7 +26,7 @@ from sklearn.model_selection import GridSearchCV, cross_validate, train_test_spl
 from sklearn.pipeline import Pipeline
 from sklearn.svm import SVC, LinearSVC
 
-from src.data_split import load_config, load_train_data
+from src.data_split import ROOT, load_config, load_train_data
 from src.evaluation import (
     SCORING_METRICS,
     build_metrics_record,
@@ -35,13 +35,12 @@ from src.evaluation import (
     save_metrics_json,
     validate_metrics_record,
 )
+from src.models._common import DEFAULT_METRICS_ORDER, build_baseline_vs_tuned_table
 from src.preprocessing import build_pipeline, get_cv_splitter
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-
-ROOT = Path(__file__).resolve().parents[2]
 
 LINEAR_SVM_DEFAULTS: dict[str, Any] = {
     "C": 1.0,
@@ -55,7 +54,7 @@ RBF_SVM_DEFAULTS: dict[str, Any] = {
     "C": 1.0,
     "gamma": "scale",
     "class_weight": "balanced",
-    "cache_size": 200.0,
+    "cache_size": 400.0,
     "random_state": 42,
 }
 
@@ -144,7 +143,6 @@ def build_rbf_svm_pipeline(
         class_weight=class_weight,
         cache_size=cache_size,
         random_state=random_state,
-        probability=False,
     )
     return build_pipeline(estimator, X, model_type="rbf_svm")
 
@@ -222,31 +220,12 @@ def build_comparison_table(
     baseline_cv: dict[str, float],
     tuned_cv: dict[str, float],
     *,
-    metrics_order: tuple[str, ...] = (
-        "accuracy",
-        "precision",
-        "recall",
-        "f1",
-        "roc_auc",
-        "average_precision",
-    ),
+    metrics_order: tuple[str, ...] = DEFAULT_METRICS_ORDER,
 ) -> pd.DataFrame:
     """Build a baseline-vs-tuned CV comparison table matching the shared M04 format."""
-    rows = []
-    for metric in metrics_order:
-        base_mean = float(baseline_cv[f"{metric}_mean"])
-        tuned_mean = float(tuned_cv[f"{metric}_mean"])
-        tuned_std = float(tuned_cv[f"{metric}_std"])
-        rows.append(
-            {
-                "Metric": metric,
-                "Baseline Mean": base_mean,
-                "Tuned Mean": tuned_mean,
-                "Tuned Std": tuned_std,
-                "Delta": tuned_mean - base_mean,
-            }
-        )
-    return pd.DataFrame(rows)
+    return build_baseline_vs_tuned_table(
+        baseline_cv, tuned_cv, metrics_order=metrics_order
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -264,20 +243,19 @@ def run_grid_search(
     n_jobs: int = -1,
     verbose: int = 1,
 ) -> GridSearchCV:
-    """Run GridSearchCV with 5-fold StratifiedKFold and scoring='average_precision'.
+    """Run GridSearchCV with 5-fold StratifiedKFold and configured primary metric.
 
     Returns a *fitted* GridSearchCV object (best_estimator_ accessible via .best_estimator_).
     All fitting happens strictly on X_train; no test data is involved.
     """
-    from src.preprocessing import get_cv_splitter  # avoid circular at module level
-
     if config is None:
         config = load_config()
     cv = get_cv_splitter(config)
+    primary_metric = config["training"]["primary_metric"]
     gs = GridSearchCV(
         estimator=pipeline,
         param_grid=param_grid,
-        scoring="average_precision",
+        scoring=primary_metric,
         cv=cv,
         refit=True,
         n_jobs=n_jobs,
@@ -295,11 +273,11 @@ def run_grid_search(
 # ---------------------------------------------------------------------------
 
 
-def save_pipeline(pipeline: Pipeline, path: str | Path) -> Path:
-    """Persist a fitted pipeline to disk using joblib and return the saved path."""
+def save_pipeline(pipeline: Pipeline, path: str | Path, *, compress: int = 3) -> Path:
+    """Persist a fitted pipeline to disk using joblib (compress=3) and return the saved path."""
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(pipeline, dest)
+    joblib.dump(pipeline, dest, compress=compress)
     return dest
 
 
@@ -339,12 +317,11 @@ def run_svm_experiment(
     if (tuning_X is None) != (tuning_y is None):
         raise ValueError("tuning_X and tuning_y must either both be provided or both be None.")
 
-    # Resolve output paths from config
-    _root = Path(__file__).resolve().parents[2]
+    # Resolve output paths from config anchored to shared ROOT
     if artifacts_dir is None:
-        artifacts_dir = _root / config["paths"]["artifacts"]
+        artifacts_dir = ROOT / config["paths"]["artifacts"]
     if metrics_dir is None:
-        metrics_dir = _root / config["paths"]["metrics"]
+        metrics_dir = ROOT / config["paths"]["metrics"]
 
     artifact_path = artifacts_dir / f"{model_name}.joblib"
     metrics_path = metrics_dir / f"{model_name}.json"
@@ -401,7 +378,7 @@ def run_svm_experiment(
     )
 
     try:
-        rel_pipeline_path = artifact_path.resolve().relative_to(_root.resolve()).as_posix()
+        rel_pipeline_path = artifact_path.resolve().relative_to(ROOT.resolve()).as_posix()
     except ValueError:
         rel_pipeline_path = artifact_path.as_posix()
 
@@ -413,6 +390,7 @@ def run_svm_experiment(
         baseline_ap_mean=baseline_ap,
         pipeline_path=rel_pipeline_path,
         score_method=score_method,
+        n_train_samples=len(X_train),
         config=config,
     )
     saved_metrics = save_metrics_json(metrics_record, metrics_path, config=config)

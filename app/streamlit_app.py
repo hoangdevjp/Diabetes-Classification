@@ -35,10 +35,10 @@ STATE_PREFIX = "input_"
 
 
 @st.cache_resource(show_spinner="Đang nạp pipeline mô hình...")
-def _cached_load_pipeline(path_str: str, mtime_ns: int) -> Any:
+def _cached_load_pipeline(path_str: str, mtime_ns: int, expected_sha256: str | None) -> Any:
     """Cache fitted pipeline by path and modification timestamp."""
     del mtime_ns  # Used as cache invalidation key when artifact is replaced.
-    return load_pipeline(Path(path_str))
+    return load_pipeline(Path(path_str), expected_sha256)
 
 
 def _init_form_state() -> None:
@@ -87,7 +87,10 @@ def _render_sidebar(model_info: dict[str, Any], score_method_hint: str) -> float
         st.divider()
         st.subheader("Ngưỡng quyết định")
         meta_threshold = model_info.get("default_threshold")
-        if score_method_hint == "decision_function":
+        if model_info["is_final_model"]:
+            threshold = float(meta_threshold)
+            st.caption(f"Ngưỡng đã chốt trên validation M06: {threshold:.6f}")
+        elif score_method_hint == "decision_function":
             default_thr = 0.0 if meta_threshold is None else float(meta_threshold)
             threshold = float(
                 st.number_input(
@@ -100,16 +103,17 @@ def _render_sidebar(model_info: dict[str, Any], score_method_hint: str) -> float
                 )
             )
         else:
-            default_thr = 0.50 if meta_threshold is None else float(meta_threshold)
+            raw_default = 0.50 if meta_threshold is None else float(meta_threshold)
+            default_thr = min(max(raw_default, 0.01), 0.99)
             threshold = float(
                 st.slider(
                     "Ngưỡng xác suất lớp 1",
-                    min_value=0.05,
-                    max_value=0.95,
+                    min_value=0.01,
+                    max_value=0.99,
                     value=default_thr,
                     step=0.01,
                     help=(
-                        "Mặc định 0.50 (hoặc ngưỡng chốt ở M06 nếu có). "
+                        "Mặc định 0.50 (hoặc ngưỡng từ metadata thử nghiệm). "
                         "Hạ ngưỡng giúp tăng độ nhạy (Recall) nhưng có thể giảm Precision."
                     ),
                 )
@@ -317,7 +321,7 @@ def _render_prediction_result(result: dict[str, Any], input_df: Any) -> None:
     if label == 1:
         st.warning(
             "**Phân loại mô hình: Nhãn 1 — Thuộc nhóm nguy cơ (tiền tiểu đường hoặc tiểu đường)**  \n"
-            "Điểm dự đoán của mô hình vượt ngưỡng quyết định hiện tại. "
+            "Điểm dự đoán của mô hình đạt hoặc vượt ngưỡng quyết định hiện tại. "
             "Đây chỉ là tín hiệu sàng lọc thống kê trên dữ liệu khảo sát, không phải kết luận bệnh lý."
         )
     else:
@@ -369,7 +373,11 @@ def main() -> None:
         "phục vụ mục đích học tập, **không thay thế tư vấn, xét nghiệm hay chẩn đoán y khoa**."
     )
 
-    model_info = resolve_model_artifact()
+    try:
+        model_info = resolve_model_artifact()
+    except ValueError as exc:
+        st.error(str(exc))
+        return
     model_path: Path | None = model_info["path"]
 
     if model_path is None:
@@ -380,13 +388,14 @@ def main() -> None:
             "python scripts/download_data.py\n"
             "python -m src.cleaning\n"
             "python -m src.data_split\n"
-            "python -m src.models.random_forest --mode export\n"
+            "python -m src.final_model fit\n"
             "```"
         )
         return
 
     try:
-        pipeline = _cached_load_pipeline(str(model_path), model_path.stat().st_mtime_ns)
+        pipeline = _cached_load_pipeline(str(model_path), model_path.stat().st_mtime_ns,
+                                         model_info.get("model_sha256"))
     except Exception as exc:
         st.error(f"Không thể nạp file mô hình `{model_path.name}`: {exc}")
         return
@@ -398,8 +407,7 @@ def main() -> None:
         st.caption(f"Trạng thái mô hình: **Bản chốt chính thức M06** (`{model_info['label']}`)")
     else:
         st.caption(
-            f"Trạng thái mô hình: **Chế độ thử nghiệm** — đang dùng `{model_path.name}` "
-            "(sẽ tự động chuyển sang `artifacts/best_model.joblib` khi Hoàng bàn giao ở M06)."
+            f"Trạng thái mô hình: **Chế độ thử nghiệm** — `{model_info['label']}` (`{model_path.name}`)."
         )
 
     threshold = _render_sidebar(model_info, score_method_hint)

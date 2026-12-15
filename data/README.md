@@ -1,6 +1,6 @@
 # Quy ước dữ liệu
 
-**Chủ trì M02: Phú.** Nguồn dự kiến và đường dẫn chuẩn nằm trong `configs/experiment.yaml`. Chưa chốt biến thể CSV; không đổi nhãn hoặc gộp tiền tiểu đường vào một lớp khi chưa ghi quyết định.
+**Chủ trì M02: Phú.** Nguồn, SHA-256 và schema chính thức nằm trong `configs/experiment.yaml` và `docs/data_dictionary.md`. Nhóm đã chốt biến thể **CDC Diabetes Health Indicators (UCI #891, binary imbalanced)**: raw `253,680 × 23` → clean `229,474 × 22` (bỏ cột `ID` và 24,206 dòng trùng tuyệt đối; nhãn `1` gộp tiền tiểu đường và tiểu đường).
 
 - `raw/diabetes.csv`: dữ liệu gốc đã được nhóm xác nhận, giữ nguyên để đối chiếu.
 - `processed/`: đầu ra làm sạch tái lập bởi code của Phú.

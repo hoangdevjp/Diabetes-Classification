@@ -20,10 +20,24 @@ import sys
 import urllib.request
 from pathlib import Path
 
-# Nguồn + checksum đã chốt trong docs/data_dictionary.md (M02).
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = ROOT / "configs" / "experiment.yaml"
+
+# Direct CSV mirror của UCI #891 (configs/experiment.yaml lưu trang giới thiệu + sha256 + path).
 DATA_URL = "https://archive.ics.uci.edu/static/public/891/data.csv"
-EXPECTED_SHA256 = "9f71fda9d4ae5f4878c99b9233b6a16accfa9a17c194116a6b78100540934964"
-RAW_PATH = Path("data/raw/diabetes.csv")
+
+
+def _load_dataset_settings() -> tuple[Path, str]:
+    """Read canonical raw path (anchored to ROOT) and expected SHA-256 from experiment.yaml."""
+    with CONFIG_PATH.open("r", encoding="utf-8") as handle:
+        cfg = yaml.safe_load(handle)
+    dataset_cfg = cfg["dataset"]
+    return ROOT / dataset_cfg["path"], str(dataset_cfg["sha256"]).lower()
+
+
+RAW_PATH, EXPECTED_SHA256 = _load_dataset_settings()
 
 
 def sha256_of(path: Path) -> str:
@@ -35,25 +49,36 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download(url: str, dest: Path) -> None:
-    """Tải về file tạm ``*.part`` rồi đổi tên — tránh để lại file dở dang
-    nếu mất mạng giữa chừng."""
+def download(url: str, dest: Path, *, expected_sha256: str | None = None) -> str:
+    """Tải về file tạm ``*.part``, kiểm SHA-256 trước rồi mới thay thế ``dest``.
+
+    Giúp bảo toàn bản dữ liệu tốt hiện có nếu chạy ``--force`` mà nguồn tải lỗi
+    hoặc sai checksum.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     try:
+        digest = hashlib.sha256()
         with urllib.request.urlopen(url) as response, tmp.open("wb") as f:
             while chunk := response.read(1 << 20):
+                digest.update(chunk)
                 f.write(chunk)
+        actual_sha = digest.hexdigest()
+        if expected_sha256 is not None and actual_sha != expected_sha256.lower():
+            raise ValueError(
+                f"SHA-256 mismatch: actual={actual_sha}, expected={expected_sha256.lower()}"
+            )
         tmp.replace(dest)
+        return actual_sha
     finally:
         tmp.unlink(missing_ok=True)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Tải raw data UCI #891 và kiểm SHA-256.")
     parser.add_argument("--force", action="store_true",
                         help="tải lại kể cả khi file hiện tại đã đúng hash")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # File đã có và đúng hash -> không cần làm gì thêm.
     if RAW_PATH.exists() and not args.force:
@@ -65,16 +90,14 @@ def main() -> int:
 
     print(f"Đang tải {DATA_URL} -> {RAW_PATH} ...")
     try:
-        download(DATA_URL, RAW_PATH)
+        digest = download(DATA_URL, RAW_PATH, expected_sha256=EXPECTED_SHA256)
+    except ValueError as exc:
+        print(f"LỖI kiểm tra checksum: {exc}", file=sys.stderr)
+        print("     File đích hiện có (nếu có) đã được giữ nguyên, không bị ghi đè. "
+              "Báo lại phụ trách M02.", file=sys.stderr)
+        return 1
     except Exception as exc:  # mất mạng, UCI chết, DNS lỗi...
         print(f"LỖI tải dữ liệu: {exc}", file=sys.stderr)
-        return 1
-
-    digest = sha256_of(RAW_PATH)
-    if digest != EXPECTED_SHA256:
-        print(f"LỖI: hash thực tế {digest}", file=sys.stderr)
-        print(f"     khác hash chốt {EXPECTED_SHA256} — file có thể bị hỏng "
-              f"hoặc nguồn UCI đã đổi. Báo lại phụ trách M02.", file=sys.stderr)
         return 1
 
     print(f"OK: đã tải và kiểm hash đúng ({digest[:16]}...).")

@@ -23,7 +23,7 @@ from app.predictor import (
     resolve_model_artifact,
     validate_and_build_input_df,
 )
-from src.data_split import load_config
+from src.data_split import ROOT, load_config, sha256_file
 from src.preprocessing import build_pipeline
 
 
@@ -109,18 +109,41 @@ class TestStreamlitPredictor(unittest.TestCase):
             self.assertEqual(preview_res["path"], rf_path)
             self.assertFalse(preview_res["is_final_model"])
 
-            # 3. Locked M06 best_model.joblib + metadata -> takes top priority
+            # 3. Legacy/unverified metadata missing lock_sha256 (e.g. forged threshold 0.99)
+            # must NEVER be marked as official M06 (Phương án A: downgrade to preview).
             best_path = tmp_dir / "best_model.joblib"
             best_path.write_bytes(b"placeholder")
             (tmp_dir / "best_model_metadata.json").write_text(
-                json.dumps({"model_name": "random_forest_m06", "decision_threshold": 0.28}),
+                json.dumps({"model_name": "random_forest", "decision_threshold": 0.99}),
                 encoding="utf-8",
+            )
+            unverified_res = resolve_model_artifact(tmp_dir, self.config)
+            self.assertEqual(unverified_res["path"], best_path)
+            self.assertFalse(unverified_res["is_final_model"])
+            self.assertAlmostEqual(unverified_res["default_threshold"], 0.99)
+
+            # 4. Complete metadata matching model_lock.json AND best_model.joblib SHA-256 -> official M06
+            lock_path = ROOT / "results" / "final" / "model_lock.json"
+            decision = json.loads(lock_path.read_text(encoding="utf-8"))
+            valid_meta = {
+                "model_name": decision["model_name"],
+                "decision_threshold": decision["decision_threshold"],
+                "lock_sha256": sha256_file(lock_path),
+                "model_sha256": sha256_file(best_path),
+            }
+            (tmp_dir / "best_model_metadata.json").write_text(
+                json.dumps(valid_meta), encoding="utf-8"
             )
             best_res = resolve_model_artifact(tmp_dir, self.config)
             self.assertEqual(best_res["path"], best_path)
             self.assertTrue(best_res["is_final_model"])
-            self.assertEqual(best_res["label"], "random_forest_m06")
-            self.assertAlmostEqual(best_res["default_threshold"], 0.28)
+            self.assertEqual(best_res["label"], decision["model_name"])
+            self.assertAlmostEqual(best_res["default_threshold"], decision["decision_threshold"])
+
+            # 5. Tampered model bytes with existing lock metadata -> rejected
+            best_path.write_bytes(b"tampered_bytes")
+            with self.assertRaises(ValueError):
+                resolve_model_artifact(tmp_dir, self.config)
 
     def test_predict_record_supports_both_predict_proba_and_decision_function(self) -> None:
         X, y = _make_synthetic_training_data()
@@ -177,12 +200,17 @@ class TestStreamlitPredictor(unittest.TestCase):
                 at = AppTest.from_file("app/streamlit_app.py")
                 at.run(timeout=15)
                 self.assertEqual(len(at.exception), 0)
+                self.assertEqual(len(at.slider), 0)
 
                 # Submit the prediction form ("Chạy dự đoán nguy cơ") and verify 3 metrics render
                 submit_btn = next(b for b in at.button if b.label == "Chạy dự đoán nguy cơ")
                 submit_btn.click().run(timeout=15)
                 self.assertEqual(len(at.exception), 0)
                 self.assertEqual(len(at.metric), 3)
+                metrics = {metric.label: metric.value for metric in at.metric}
+                expected = predict_record(loaded, validate_and_build_input_df(self.low_profile), threshold=0.40)
+                self.assertEqual(metrics["Ngưỡng quyết định đang dùng"], "40.00%")
+                self.assertEqual(metrics["Nhãn dự đoán"], str(expected["predicted_label"]))
 
             # Also verify clean recovery UI when no .joblib exists (fresh CI clone)
             empty_info = {

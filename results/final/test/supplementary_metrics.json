@@ -1,0 +1,139 @@
+{
+  "model_name": "random_forest",
+  "decision_threshold": 0.2329851064682382,
+  "lock_sha256": "191af35cd6854d2f6877018fa0a321ff59dc1166f349aa597fdad9d78ccf9262",
+  "model_sha256": "f9354131c13251c77c8d66d7c2015936a4794759f0d8f11b6b44ed78f2360196",
+  "n_test": 45895,
+  "bootstrap_resamples": 1000,
+  "extended_metrics": {
+    "accuracy": 0.7862076478919272,
+    "precision": 0.3791013765041988,
+    "recall": 0.6238780453055991,
+    "f1": 0.4716208939149165,
+    "roc_auc": 0.8168859399181101,
+    "average_precision": 0.44362078346846306,
+    "precision_class_0": 0.923130677847659,
+    "specificity": 0.815515999588435,
+    "macro_precision": 0.6511160271759289,
+    "macro_recall": 0.719697022447017,
+    "macro_f1": 0.6688068960150928
+  },
+  "bootstrap_95_ci": {
+    "accuracy": {
+      "point": 0.7862076478919272,
+      "ci_low": 0.7825253295565966,
+      "ci_high": 0.7900212441442422,
+      "std": 0.0018953132457446378
+    },
+    "precision": {
+      "point": 0.3791013765041988,
+      "ci_low": 0.3702670837830058,
+      "ci_high": 0.3883573812076328,
+      "std": 0.004630595330910416
+    },
+    "recall": {
+      "point": 0.6238780453055991,
+      "ci_low": 0.6127159602145157,
+      "ci_high": 0.6353505977321741,
+      "std": 0.005668100871718791
+    },
+    "f1": {
+      "point": 0.4716208939149165,
+      "ci_low": 0.4626337744635904,
+      "ci_high": 0.480247061528622,
+      "std": 0.0045824628380110735
+    },
+    "roc_auc": {
+      "point": 0.8168859399181101,
+      "ci_low": 0.8118017834279336,
+      "ci_high": 0.8219111425496591,
+      "std": 0.0025013077026983686
+    },
+    "average_precision": {
+      "point": 0.44362078346846306,
+      "ci_low": 0.43207354716587404,
+      "ci_high": 0.4565542149737118,
+      "std": 0.006360896502293653
+    },
+    "precision_class_0": {
+      "point": 0.923130677847659,
+      "ci_low": 0.9202838727033779,
+      "ci_high": 0.9259593368952892,
+      "std": 0.0014192341397725654
+    },
+    "specificity": {
+      "point": 0.815515999588435,
+      "ci_low": 0.8115884620196201,
+      "ci_high": 0.8192682788733556,
+      "std": 0.0019569770969904412
+    },
+    "macro_precision": {
+      "point": 0.6511160271759289,
+      "ci_low": 0.6463962302266661,
+      "ci_high": 0.6557534054130989,
+      "std": 0.002399833999822213
+    },
+    "macro_recall": {
+      "point": 0.719697022447017,
+      "ci_low": 0.71348207635595,
+      "ci_high": 0.7256411127192175,
+      "std": 0.003011936098107064
+    },
+    "macro_f1": {
+      "point": 0.6688068960150928,
+      "ci_low": 0.6635195150874699,
+      "ci_high": 0.674018653707528,
+      "std": 0.002679913371708939
+    }
+  },
+  "model_complexity": {
+    "artifact_size_bytes": 33699237,
+    "artifact_size_mb": 32.14,
+    "n_estimators": 300,
+    "total_nodes": 1351758,
+    "total_leaves": 676029,
+    "max_tree_depth_observed": 16
+  },
+  "top_10_mdi_feature_importances": [
+    {
+      "feature": "GenHlth",
+      "mdi_importance": 0.1776906577894706
+    },
+    {
+      "feature": "BMI",
+      "mdi_importance": 0.17442475261017132
+    },
+    {
+      "feature": "HighBP",
+      "mdi_importance": 0.17217450360711586
+    },
+    {
+      "feature": "Age",
+      "mdi_importance": 0.0914653315281399
+    },
+    {
+      "feature": "HighChol",
+      "mdi_importance": 0.08541272723484446
+    },
+    {
+      "feature": "DiffWalk",
+      "mdi_importance": 0.05797149146841393
+    },
+    {
+      "feature": "PhysHlth",
+      "mdi_importance": 0.04252384371410749
+    },
+    {
+      "feature": "Income",
+      "mdi_importance": 0.03889008663549403
+    },
+    {
+      "feature": "HeartDiseaseorAttack",
+      "mdi_importance": 0.03595433401245092
+    },
+    {
+      "feature": "MentHlth",
+      "mdi_importance": 0.023535162164543173
+    }
+  ]
+}

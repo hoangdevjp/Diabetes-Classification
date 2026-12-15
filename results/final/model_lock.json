@@ -1,0 +1,74 @@
+{
+  "locked_at_utc": "2026-12-15T03:59:18.958259+00:00",
+  "model_name": "random_forest",
+  "best_params": {
+    "model__n_estimators": 300,
+    "model__max_depth": 16,
+    "model__min_samples_leaf": 20,
+    "model__max_features": "sqrt"
+  },
+  "random_state": 42,
+  "selection_metric": "average_precision",
+  "m05_cv_ap": 0.43067394754671523,
+  "threshold_rule": "maximum pooled out-of-fold positive-class F1; lowest threshold on ties",
+  "decision_threshold": 0.2329851064682382,
+  "positive_label": 1,
+  "comparison": ">=",
+  "cv": {
+    "strategy": "StratifiedKFold",
+    "n_splits": 5,
+    "shuffle": true,
+    "random_state": 42
+  },
+  "dataset_version": "uci891_binary_imbalanced",
+  "raw_sha256": "9f71fda9d4ae5f4878c99b9233b6a16accfa9a17c194116a6b78100540934964",
+  "split": {
+    "test_size": 0.2,
+    "stratify": true,
+    "random_state": 42
+  },
+  "train_sha256": "a451dca1e29ef4f1748fe7c00e4d9070378281a596652fee1928a34c0f4b371f",
+  "test_indices_sha256": "577b3a1484f7833cf4256976e9e8f89aaaca92c6694884bd6a97870ccf019ed1",
+  "n_train": 183579,
+  "n_test": 45895,
+  "feature_columns": [
+    "HighBP",
+    "HighChol",
+    "CholCheck",
+    "BMI",
+    "Smoker",
+    "Stroke",
+    "HeartDiseaseorAttack",
+    "PhysActivity",
+    "Fruits",
+    "Veggies",
+    "HvyAlcoholConsump",
+    "AnyHealthcare",
+    "NoDocbcCost",
+    "GenHlth",
+    "MentHlth",
+    "PhysHlth",
+    "DiffWalk",
+    "Sex",
+    "Age",
+    "Education",
+    "Income"
+  ],
+  "sklearn_version": "1.7.2",
+  "oof_default": {
+    "accuracy": 0.8529842738003802,
+    "precision": 0.6111905248111088,
+    "recall": 0.10659591138970012,
+    "f1": 0.1815314632297195,
+    "roc_auc": 0.8124911612490548,
+    "average_precision": 0.43010762022925353
+  },
+  "oof_locked": {
+    "accuracy": 0.7864570566350182,
+    "precision": 0.37920250195465205,
+    "recall": 0.6218391623334996,
+    "f1": 0.47111518847305794,
+    "roc_auc": 0.8124911612490548,
+    "average_precision": 0.43010762022925353
+  }
+}

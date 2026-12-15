@@ -5,25 +5,44 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
-import joblib
+import numpy as np
 import pandas as pd
 from sklearn.model_selection import GridSearchCV
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
 
 from src.data_split import ROOT, load_config, load_train_data
-from src.evaluation import (
-    build_metrics_record,
-    evaluate_cv,
-    get_continuous_scores,
-    save_metrics_json,
-)
+from src.evaluation import evaluate_cv
+from src.models._common import evaluate_and_export_pipeline
 from src.preprocessing import build_pipeline, get_cv_splitter
 
 MODEL_NAME = "knn"
+
+
+def make_inverse_distance_weights(alpha: float = 1.0) -> Callable[[np.ndarray], np.ndarray]:
+    """Return smoothed inverse-distance weight kernel 1 / (alpha + d) per IT3190 L7 p.20."""
+    if alpha <= 0:
+        raise ValueError("alpha must be positive to stay bounded at d = 0.")
+
+    def _weights(distances: np.ndarray) -> np.ndarray:
+        return 1.0 / (alpha + np.asarray(distances, dtype=float))
+
+    return _weights
+
+
+def make_gaussian_distance_weights(sigma: float = 1.0) -> Callable[[np.ndarray], np.ndarray]:
+    """Return Gaussian distance weight kernel exp(-d^2 / sigma^2) per IT3190 L7 p.20."""
+    if sigma <= 0:
+        raise ValueError("sigma must be positive.")
+
+    def _weights(distances: np.ndarray) -> np.ndarray:
+        d = np.asarray(distances, dtype=float)
+        return np.exp(-(d ** 2) / (sigma ** 2))
+
+    return _weights
 
 # Search space for T22: 3 required KNN hyperparameters with `model__` prefix
 # matching the M03 pipeline step name ("model").
@@ -173,42 +192,16 @@ def train_and_export(
         baseline_ap_mean = float(baseline["validation_cv"]["average_precision_mean"])
 
     tuned_pipeline = build_tuned_pipeline(X_train, best_params=params, n_jobs=n_jobs)
-    cv_result = evaluate_cv(tuned_pipeline, X_train, y_train, config=config, n_jobs=1)
-
-    # Fit the final pipeline once on 100% of X_train (never touching sealed test set).
-    fit_start = time.perf_counter()
-    tuned_pipeline.fit(X_train, y_train)
-    final_fit_seconds = time.perf_counter() - fit_start
-
-    _, score_method = get_continuous_scores(tuned_pipeline, X_train.iloc[:5])
-
-    artifact_rel_path = f"{config['paths']['artifacts']}/{MODEL_NAME}.joblib"
-    artifact_path = ROOT / artifact_rel_path
-    artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(tuned_pipeline, artifact_path, compress=3)
-
-    metrics_path = ROOT / config["paths"]["metrics"] / f"{MODEL_NAME}.json"
-    record = build_metrics_record(
-        model_name=MODEL_NAME,
-        validation_cv=cv_result["validation_cv"],
+    return evaluate_and_export_pipeline(
+        MODEL_NAME,
+        tuned_pipeline,
+        X_train,
+        y_train,
         best_params=params,
-        training_time_seconds=cv_result["training_time_seconds"],
         baseline_ap_mean=baseline_ap_mean,
-        pipeline_path=artifact_rel_path,
-        score_method=score_method,
         config=config,
+        cv_n_jobs=1,
     )
-    save_metrics_json(record, metrics_path, config=config)
-
-    return {
-        "pipeline": tuned_pipeline,
-        "record": record,
-        "validation_cv": cv_result["validation_cv"],
-        "cv_time_seconds": cv_result["training_time_seconds"],
-        "final_fit_seconds": float(final_fit_seconds),
-        "artifact_path": artifact_path,
-        "metrics_path": metrics_path,
-    }
 
 
 def main() -> int:

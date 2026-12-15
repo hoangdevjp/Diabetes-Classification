@@ -9,20 +9,21 @@
 
 Gaussian Naive Bayes là bộ phân loại xác suất dựa trên định lý Bayes với hai giả định:
 
-1. **Giả định "naive" — độc lập có điều kiện:** các đặc trưng độc lập đôi một khi đã biết lớp,
-   nên $P(x \mid y) = \prod_i P(x_i \mid y)$. Giả định này không đúng tuyệt đối trên dữ liệu
-   sức khỏe (ví dụ `BMI` tương quan `DiffWalk`), nhưng cho phép ước lượng từng phân phối
+1. **Giả định "naive" — độc lập có điều kiện đồng thời:** các đặc trưng độc lập có điều kiện với nhau khi đã biết lớp,
+   nên $P(x \mid y) = \prod_i P(x_i \mid y)$ (`L9 p.21`). Giả định này không đúng tuyệt đối trên dữ liệu
+   sức khỏe (ví dụ `BMI` tương quan `DiffWalk`, `GenHlth` tương quan `PhysHlth`), nhưng cho phép ước lượng từng phân phối
    một chiều — huấn luyện cực nhanh ($O(n \cdot d)$, một lượt duyệt).
 2. **Giả định Gaussian:** mỗi đặc trưng trong từng lớp tuân theo phân phối chuẩn
-   $\mathcal{N}(\mu_{iy}, \sigma_{iy}^2)$. Mô hình học bằng cách ước lượng prior $P(y)$,
-   trung bình và phương sai của 21 đặc trưng trong từng lớp.
+   $\mathcal{N}(\mu_{iy}, \sigma_{iy}^2)$ (`L9 p.28`). Mô hình ước lượng tham số bằng MLE (prior $P(y)$,
+   trung bình và phương sai của 21 đặc trưng trong từng lớp) và phân loại theo quy tắc MAP trên không gian log (`L9 p.35–41`).
 
 **Hyperparameter duy nhất `var_smoothing`:** tỉ lệ của phương sai lớn nhất toàn đặc trưng,
-cộng vào phương sai từng (đặc trưng, lớp) để tránh suy biến — bản chất là regularization.
+cộng vào phương sai từng (đặc trưng, lớp) để tránh suy biến — bản chất là regularization (khác với Laplace smoothing cho biến rời rạc).
 Giá trị nhỏ làm mật độ nhọn (khớp sát train), giá trị lớn làm mượt mật độ (giảm variance).
+Lưu ý: khi `StandardScaler` tắt và `var_smoothing > 0`, lượng cộng thêm tỉ lệ với $\max_i \operatorname{var}(X_{:,i})$ nên chịu ảnh hưởng bởi thang đo đặc trưng.
 
-**Mức độ phù hợp với dữ liệu:** 14/21 đặc trưng là nhị phân (phân phối thật là Bernoulli),
-5 đặc trưng thứ bậc rời rạc, chỉ `BMI`/`MentHlth`/`PhysHlth` gần liên tục. Giả định Gaussian
+**Mức độ phù hợp với dữ liệu (21 đặc trưng = 14 + 4 + 3):** 14/21 đặc trưng là nhị phân (phân phối thật là Bernoulli, `L9 p.11`),
+4 đặc trưng thứ bậc rời rạc (`GenHlth`, `Age`, `Education`, `Income`), và 3 đặc trưng số/đếm gần liên tục (`BMI`, `MentHlth`, `PhysHlth`). Giả định Gaussian
 vì vậy chỉ là xấp xỉ thô — xác suất đầu ra thường quá tự tin (lệch calibration), nhưng
 **thứ hạng** của điểm số vẫn có ý nghĩa nên AP/ROC-AUC dùng được cho so sánh mô hình.
 Đây là lý do GaussianNB đóng vai trò baseline nhanh trong nhóm 4 thuật toán.
@@ -75,7 +76,7 @@ vì vậy chỉ là xấp xỉ thô — xác suất đầu ra thường quá t�
 
 ## 4. Kiểm thử
 
-Bộ kiểm thử `pytest` (16 test pass, bỏ qua `test_streamlit_predictor.py` — xem lưu ý môi trường bên dưới):
+Bộ kiểm thử viết thuần `unittest` (đồng bộ với GitHub Actions CI, không cần cài thêm `pytest`):
 
 | File | Chủ sở hữu | Nội dung kiểm chứng |
 |---|---|---|
@@ -83,11 +84,8 @@ Bộ kiểm thử `pytest` (16 test pass, bỏ qua `test_streamlit_predictor.py`
 | `tests/test_preprocessing.py` | Hiển (M03) | split/save/load, chặn test, CV, preprocessor, evaluate_cv, validate metrics record |
 
 Test dùng dữ liệu tổng hợp nhỏ, không đụng dữ liệu train/test thật nên không vi phạm
-chính sách niêm phong. Tái chạy: `python -m pytest tests/ -v`.
-
-> **Lưu ý môi trường local:** `tests/test_streamlit_predictor.py` (M07/Đức Anh) lỗi import trên máy
-> local do streamlit 1.58.0 đang cài lệch với pin `streamlit==1.51.0` trong requirements — vấn đề
-> môi trường, không liên quan M04; CI cài đúng pin sẽ không bị.
+chính sách niêm phong. Tái chạy toàn bộ bộ kiểm thử dự án (bao gồm M02–M07):
+`python -m unittest discover -s tests -v`.
 
 ## 5. Sản phẩm bàn giao cho M05 (Hưng)
 

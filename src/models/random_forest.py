@@ -5,28 +5,25 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from pathlib import Path
 from typing import Any
 
-import joblib
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import RandomizedSearchCV
 from sklearn.pipeline import Pipeline
 
-from src.data_split import ROOT, load_config, load_train_data
-from src.evaluation import (
-    build_metrics_record,
-    evaluate_cv,
-    get_continuous_scores,
-    save_metrics_json,
-)
+from src.data_split import load_config, load_train_data
+from src.evaluation import evaluate_cv
+from src.models._common import evaluate_and_export_pipeline
 from src.preprocessing import build_pipeline, get_cv_splitter
 
 MODEL_NAME = "random_forest"
 
 # Search space for T23: 4 required Random Forest hyperparameters with `model__` prefix
 # matching the M03 pipeline step name ("model").
+# Note (p=21): int(sqrt(21)) == 4 == int(log2(21)); kept as frozen M04 search spec.
+# Pre-pruning (max_depth, min_samples_leaf) regularizes noisy leaf probability estimates
+# on 183k imbalanced records, substantially improving AP over unpruned trees (cf. L8 p.29, p.39).
 PARAM_DISTRIBUTIONS: dict[str, list[Any]] = {
     "model__n_estimators": [100, 200, 300],
     "model__max_depth": [8, 12, 16, 20, None],
@@ -176,42 +173,16 @@ def train_and_export(
     tuned_pipeline = build_tuned_pipeline(
         X_train, best_params=params, random_state=seed, n_jobs=n_jobs
     )
-    cv_result = evaluate_cv(tuned_pipeline, X_train, y_train, config=config, n_jobs=1)
-
-    # Fit the final pipeline once on 100% of X_train (never touching sealed test set).
-    fit_start = time.perf_counter()
-    tuned_pipeline.fit(X_train, y_train)
-    final_fit_seconds = time.perf_counter() - fit_start
-
-    _, score_method = get_continuous_scores(tuned_pipeline, X_train.iloc[:5])
-
-    artifact_rel_path = f"{config['paths']['artifacts']}/{MODEL_NAME}.joblib"
-    artifact_path = ROOT / artifact_rel_path
-    artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(tuned_pipeline, artifact_path, compress=3)
-
-    metrics_path = ROOT / config["paths"]["metrics"] / f"{MODEL_NAME}.json"
-    record = build_metrics_record(
-        model_name=MODEL_NAME,
-        validation_cv=cv_result["validation_cv"],
+    return evaluate_and_export_pipeline(
+        MODEL_NAME,
+        tuned_pipeline,
+        X_train,
+        y_train,
         best_params=params,
-        training_time_seconds=cv_result["training_time_seconds"],
         baseline_ap_mean=baseline_ap_mean,
-        pipeline_path=artifact_rel_path,
-        score_method=score_method,
         config=config,
+        cv_n_jobs=1,
     )
-    save_metrics_json(record, metrics_path, config=config)
-
-    return {
-        "pipeline": tuned_pipeline,
-        "record": record,
-        "validation_cv": cv_result["validation_cv"],
-        "cv_time_seconds": cv_result["training_time_seconds"],
-        "final_fit_seconds": float(final_fit_seconds),
-        "artifact_path": artifact_path,
-        "metrics_path": metrics_path,
-    }
 
 
 def main() -> int:

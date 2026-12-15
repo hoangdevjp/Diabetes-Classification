@@ -23,11 +23,15 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pandas as pd
 
-RAW_PATH = Path("data/raw/diabetes.csv")
-CLEAN_PATH = Path("data/processed/diabetes_clean.csv")
+from src.data_split import ROOT, load_config
+
+RAW_PATH = ROOT / "data" / "raw" / "diabetes.csv"
+CLEAN_PATH = ROOT / "data" / "processed" / "diabetes_clean.csv"
 
 TARGET = "Diabetes_binary"
 DROP_COLUMNS = ["ID"]  # R1: cột index do UCI thêm.
@@ -52,35 +56,63 @@ RANGED_COLUMNS = {
 EXPECTED_COLUMNS = ["ID", TARGET] + BINARY_COLUMNS + list(RANGED_COLUMNS)
 
 
+def _is_whole_number(series: pd.Series) -> pd.Series:
+    """Return True where values are finite integers (no fractional truncation)."""
+    arr = series.to_numpy(dtype=float, na_value=np.nan)
+    return pd.Series(np.isfinite(arr) & (np.floor(arr) == arr), index=series.index)
+
+
+def _resolve_paths(config: dict[str, Any] | None = None) -> tuple[Path, Path]:
+    """Resolve raw and clean CSV paths anchored to repository ROOT."""
+    if config is None:
+        config = load_config()
+    raw_path = ROOT / config["dataset"]["path"]
+    clean_path = ROOT / config["paths"]["processed"] / "diabetes_clean.csv"
+    return raw_path, clean_path
+
+
 def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """Áp dụng các quy tắc làm sạch dữ liệu thô. Trả về (df_sạch, báo cáo)."""
-    report: dict = {"input_rows": int(len(df)), "steps": []}
+    report: dict[str, Any] = {"input_rows": int(len(df)), "steps": []}
 
+    expected_set = set(EXPECTED_COLUMNS)
     missing_cols = [c for c in EXPECTED_COLUMNS if c not in df.columns]
+    unexpected_cols = [c for c in df.columns if c not in expected_set]
     if missing_cols:
         raise ValueError(f"Missing expected columns: {missing_cols}")
+    if unexpected_cols:
+        raise ValueError(f"Unexpected columns in raw data: {unexpected_cols}")
 
-    # R4: ép mọi cột sang số; chuỗi không hợp lệ thành NaN để lộ lỗi.
-    df = df.copy()
+    # R1: bỏ các cột định danh trước khi kiểm tra missing/ép kiểu để ID không làm nhiễu.
+    df = df.drop(columns=[c for c in DROP_COLUMNS if c in df.columns]).copy()
+    report["steps"].append({"rule": "R1_drop_id", "dropped": list(DROP_COLUMNS)})
+
+    # R4 (bước 1): ép mọi cột đặc trưng & nhãn sang số; chuỗi không hợp lệ thành NaN.
     for col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    # R5: chỉ đếm missing; không imputation ở M02.
+    # R5: chỉ đếm missing và dropna trên cột nhãn; không imputation ở M02 (nhường M03).
     n_missing = int(df.isna().sum().sum())
-    report["steps"].append({"rule": "R5_missing_report", "missing_cells": n_missing})
+    target_missing = int(df[TARGET].isna().sum())
     df = df.dropna(subset=[TARGET])
+    report["steps"].append(
+        {
+            "rule": "R5_missing_report",
+            "missing_cells": n_missing,
+            "target_rows_dropped": target_missing,
+        }
+    )
 
-    # R1: bỏ các cột định danh.
-    df = df.drop(columns=[c for c in DROP_COLUMNS if c in df.columns])
-    report["steps"].append({"rule": "R1_drop_id", "dropped": DROP_COLUMNS})
-
-    # R3: bỏ các dòng nằm ngoài miền giá trị hợp lệ đã tài liệu.
+    # R3: bỏ các dòng vi phạm miền giá trị hợp lệ hoặc không phải số nguyên.
+    # Cho phép NaN ở cột đặc trưng đi qua R3 để M03 SimpleImputer xử lý trong từng fold.
     before = len(df)
-    valid = df[TARGET].isin([0, 1])
+    valid = _is_whole_number(df[TARGET]) & df[TARGET].isin([0, 1])
     for col in BINARY_COLUMNS:
-        valid &= df[col].isin([0, 1])
+        series = df[col]
+        valid &= series.isna() | (_is_whole_number(series) & series.isin([0, 1]))
     for col, (lo, hi) in RANGED_COLUMNS.items():
-        valid &= df[col].between(lo, hi)
+        series = df[col]
+        valid &= series.isna() | (_is_whole_number(series) & series.between(lo, hi))
     df = df.loc[valid]
     report["steps"].append(
         {"rule": "R3_range_check", "rows_dropped": int(before - len(df))}
@@ -93,24 +125,31 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         {"rule": "R2_deduplicate", "rows_dropped": int(before - len(df))}
     )
 
-    # R4: ép kiểu int64 cuối cùng (mọi miền giá trị đều là số nguyên)
-    # và reset index để đầu ra có RangeIndex liên tục như file CSV.
-    df = df.astype("int64").reset_index(drop=True)
+    # R4 (bước 2): ép int64 nếu không còn missing (bộ UCI #891 gốc = 0 missing),
+    # hoặc giữ nullable Int64 cho các cột đặc trưng còn NaN để truyền an toàn vào M03.
+    df = df.reset_index(drop=True)
+    if df.isna().any().any():
+        for col in df.columns:
+            dtype = "int64" if col == TARGET or not df[col].isna().any() else "Int64"
+            df[col] = df[col].astype(dtype)
+    else:
+        df = df.astype("int64")
 
     report["output_rows"] = int(len(df))
     report["label_counts"] = {
-        str(k): int(v) for k, v in df[TARGET].value_counts().sort_index().items()
+        str(int(k)): int(v) for k, v in df[TARGET].value_counts().sort_index().items()
     }
     return df, report
 
 
 def main() -> int:
-    raw = pd.read_csv(RAW_PATH)
+    raw_path, clean_path = _resolve_paths()
+    raw = pd.read_csv(raw_path)
     clean_df, report = clean(raw)
-    CLEAN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    clean_df.to_csv(CLEAN_PATH, index=False)
-    report["input_path"] = str(RAW_PATH)
-    report["output_path"] = str(CLEAN_PATH)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
+    clean_df.to_csv(clean_path, index=False)
+    report["input_path"] = str(raw_path)
+    report["output_path"] = str(clean_path)
     print(json.dumps(report, indent=2))
     return 0
 

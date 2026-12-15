@@ -43,7 +43,7 @@ def compute_dataframe_hash(df: pd.DataFrame) -> str:
     digest.update(row_hashes.tobytes())
     return digest.hexdigest()
 
-def _hash_index(index: pd.Index) -> str:
+def hash_split_indices(index: pd.Index) -> str:
     payload = ",".join(map(str, index)).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
@@ -165,8 +165,8 @@ def save_splits(
         "test_label_counts": _label_summary(y_test),
         "train_positive_rate": float((y_train == 1).mean()),
         "test_positive_rate": float((y_test == 1).mean()),
-        "train_indices_sha256": _hash_index(X_train.index),
-        "test_indices_sha256": _hash_index(X_test.index),
+        "train_indices_sha256": hash_split_indices(X_train.index),
+        "test_indices_sha256": hash_split_indices(X_test.index),
     }
     with (splits_dir / "split_metadata.json").open("w", encoding="utf-8") as handle:
         json.dump(metadata, handle, indent=2, ensure_ascii=False)

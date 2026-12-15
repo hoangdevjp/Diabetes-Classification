@@ -1,0 +1,23 @@
+{
+  "model_name": "random_forest",
+  "decision_threshold": 0.2329851064682382,
+  "lock_sha256": "191af35cd6854d2f6877018fa0a321ff59dc1166f349aa597fdad9d78ccf9262",
+  "model_sha256": "f9354131c13251c77c8d66d7c2015936a4794759f0d8f11b6b44ed78f2360196",
+  "n_test": 45895,
+  "metrics": {
+    "accuracy": 0.7862076478919272,
+    "precision": 0.3791013765041988,
+    "recall": 0.6238780453055991,
+    "f1": 0.4716208939149165,
+    "roc_auc": 0.8168859399181101,
+    "average_precision": 0.44362078346846306
+  },
+  "confusion_matrix": {
+    "TN": 31704,
+    "FP": 7172,
+    "FN": 2640,
+    "TP": 4379
+  },
+  "false_positive_rate": 0.18448400041156499,
+  "false_negative_rate": 0.3761219546944009
+}

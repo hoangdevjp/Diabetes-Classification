@@ -16,7 +16,7 @@ import joblib
 import pandas as pd
 
 from src.cleaning import BINARY_COLUMNS, RANGED_COLUMNS
-from src.data_split import ROOT, load_config
+from src.data_split import ROOT, load_config, sha256_file
 from src.evaluation import get_continuous_scores
 
 # Human-readable Vietnamese option labels matching BRFSS 2015 / docs/data_dictionary.md.
@@ -153,16 +153,59 @@ def resolve_model_artifact(
 
     best_path = base_dir / "best_model.joblib"
     if best_path.exists():
-        meta = _load_optional_metadata(base_dir / "best_model_metadata.json")
+        try:
+            meta = json.loads((base_dir / "best_model_metadata.json").read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError("Metadata must be a JSON object")
+            threshold = meta["decision_threshold"]
+            model_name = meta["model_name"]
+            if (not isinstance(threshold, (int, float)) or isinstance(threshold, bool)
+                    or not math.isfinite(threshold)
+                    or not isinstance(model_name, str) or not model_name.strip()):
+                raise ValueError("Invalid M06 metadata")
+
+            lock_sha = meta.get("lock_sha256")
+            model_sha = meta.get("model_sha256")
+            has_lock_sha = isinstance(lock_sha, str) and bool(lock_sha.strip())
+            has_model_sha = isinstance(model_sha, str) and bool(model_sha.strip())
+
+            # Phương án A: chỉ gắn nhãn bản chốt M06 sau khi kiểm tra đủ lock_sha256,
+            # model_sha256, quyết định M06 và khớp SHA-256 thực tế của best_model.joblib.
+            if has_lock_sha:
+                if not has_model_sha:
+                    raise ValueError("M06 metadata missing model_sha256")
+                decision_path = ROOT / "results/final/model_lock.json"
+                decision = json.loads(decision_path.read_text(encoding="utf-8"))
+                if (sha256_file(decision_path) != lock_sha
+                        or float(threshold) != float(decision["decision_threshold"])
+                        or model_name != decision["model_name"]
+                        or sha256_file(best_path) != model_sha):
+                    raise ValueError("Model metadata differs from the validation decision")
+                return {
+                    "path": best_path,
+                    "is_final_model": True,
+                    "label": model_name,
+                    "default_threshold": float(threshold),
+                    "model_sha256": model_sha,
+                }
+
+            # Nếu chỉ có model_sha256 mà không có lock_sha256, vẫn kiểm hash file mô hình
+            # nhưng hạ xuống chế độ thử nghiệm vì thiếu xác thực đối chiếu model_lock.json.
+            if has_model_sha and sha256_file(best_path) != model_sha:
+                raise ValueError("Model artifact does not match metadata model_sha256")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ValueError("Thiếu hoặc sai metadata M06. Hãy khôi phục cặp mô hình và metadata bằng "
+                             "`python -m src.final_model fit`.") from exc
         return {
             "path": best_path,
-            "is_final_model": True,
-            "label": meta.get("model_name", "best_model (M06)"),
-            "default_threshold": meta.get("decision_threshold"),
+            "is_final_model": False,
+            "label": f"{model_name} (chưa xác thực khóa M06 — chế độ thử nghiệm)",
+            "default_threshold": float(threshold),
+            "model_sha256": model_sha if has_model_sha else None,
         }
 
     # Preview fallback before M06 handoff (prefer tuned Random Forest).
-    for candidate_name in ("random_forest", "linear_svm", "rbf_svm", "knn", "naive_bayes"):
+    for candidate_name in ("random_forest", "linear_svm", "rbf_svm", "knn", "gaussian_nb"):
         candidate_path = base_dir / f"{candidate_name}.joblib"
         if candidate_path.exists():
             return {
@@ -180,18 +223,10 @@ def resolve_model_artifact(
     }
 
 
-def _load_optional_metadata(meta_path: Path) -> dict[str, Any]:
-    if not meta_path.exists():
-        return {}
-    try:
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def load_pipeline(model_path: Path) -> Any:
+def load_pipeline(model_path: Path, expected_sha256: str | None = None) -> Any:
     """Load a fitted sklearn Pipeline exported with joblib."""
+    if expected_sha256 is not None and sha256_file(model_path) != expected_sha256:
+        raise ValueError("Mô hình và metadata M06 không khớp. Hãy chạy `python -m src.final_model fit`.")
     return joblib.load(model_path)
 
 

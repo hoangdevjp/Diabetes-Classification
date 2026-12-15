@@ -106,6 +106,82 @@ def compute_classification_metrics(
     }
 
 
+def compute_extended_metrics(
+    y_true: Any, y_pred: Any, y_score: Any
+) -> dict[str, float]:
+    """Compute the 6 shared metrics plus class-0 specificity and macro-averages (IT3190 L6 pp.24-25)."""
+    base = compute_classification_metrics(y_true, y_pred, y_score)
+    precision_0 = float(precision_score(y_true, y_pred, pos_label=0, zero_division=0))
+    specificity = float(recall_score(y_true, y_pred, pos_label=0, zero_division=0))
+    base.update(
+        {
+            "precision_class_0": precision_0,
+            "specificity": specificity,
+            "macro_precision": float(
+                precision_score(y_true, y_pred, average="macro", zero_division=0)
+            ),
+            "macro_recall": float(
+                recall_score(y_true, y_pred, average="macro", zero_division=0)
+            ),
+            "macro_f1": float(
+                f1_score(y_true, y_pred, average="macro", zero_division=0)
+            ),
+        }
+    )
+    return base
+
+
+def bootstrap_metric_cis(
+    y_true: Any,
+    y_score: Any,
+    threshold: float,
+    *,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    random_state: int = 42,
+) -> dict[str, dict[str, float]]:
+    """Compute percentile bootstrap confidence intervals (IT3190 L6 pp.15-16) from cached scores."""
+    if n_resamples <= 0:
+        raise ValueError("n_resamples must be positive.")
+    if not (0.0 < confidence < 1.0):
+        raise ValueError("confidence must lie strictly in (0, 1).")
+
+    y_arr = np.asarray(y_true, dtype=int)
+    s_arr = np.asarray(y_score, dtype=float)
+    pred_arr = (s_arr >= threshold).astype(int)
+    point_metrics = compute_extended_metrics(y_arr, pred_arr, s_arr)
+
+    rng = np.random.default_rng(random_state)
+    n = len(y_arr)
+    samples: dict[str, list[float]] = {k: [] for k in point_metrics}
+
+    for _ in range(n_resamples):
+        idx = rng.integers(0, n, size=n)
+        y_b = y_arr[idx]
+        if len(np.unique(y_b)) < 2:
+            continue
+        s_b = s_arr[idx]
+        p_b = pred_arr[idx]
+        m = compute_extended_metrics(y_b, p_b, s_b)
+        for k, v in m.items():
+            samples[k].append(v)
+
+    alpha = (1.0 - confidence) / 2.0
+    summary: dict[str, dict[str, float]] = {}
+    for k, point in point_metrics.items():
+        vals = np.asarray(samples[k], dtype=float)
+        if len(vals) == 0:
+            summary[k] = {"point": point, "ci_low": point, "ci_high": point, "std": 0.0}
+        else:
+            summary[k] = {
+                "point": point,
+                "ci_low": float(np.quantile(vals, alpha)),
+                "ci_high": float(np.quantile(vals, 1.0 - alpha)),
+                "std": float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0,
+            }
+    return summary
+
+
 def evaluate_cv(
     pipeline: Pipeline,
     X_train: pd.DataFrame,
@@ -152,6 +228,7 @@ def build_metrics_record(
     baseline_ap_mean: float | None = None,
     pipeline_path: str | None = None,
     score_method: str | None = None,
+    n_train_samples: int | None = None,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a metrics.json payload conforming to the shared project contract."""
@@ -185,6 +262,10 @@ def build_metrics_record(
     }
     if score_method is not None:
         record["score_method"] = score_method
+    if n_train_samples is not None:
+        if isinstance(n_train_samples, bool) or not isinstance(n_train_samples, (int, np.integer)) or int(n_train_samples) <= 0:
+            raise ValueError("'n_train_samples' must be a positive integer.")
+        record["n_train_samples"] = int(n_train_samples)
     return record
 
 
@@ -211,6 +292,11 @@ def validate_metrics_record(
 
     if not _is_finite_number(record["training_time_seconds"]) or float(record["training_time_seconds"]) < 0:
         raise ValueError("'training_time_seconds' must be a finite non-negative number.")
+
+    if "n_train_samples" in record:
+        n_samples = record["n_train_samples"]
+        if isinstance(n_samples, bool) or not isinstance(n_samples, (int, np.integer)) or int(n_samples) <= 0:
+            raise ValueError("'n_train_samples' must be a positive integer.")
 
     expected_primary = config["training"]["primary_metric"]
     if record["selection_metric"] != expected_primary:
